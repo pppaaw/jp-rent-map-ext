@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JP Rent Map — Comparison View</title>
+  <link rel="stylesheet" href="../vendor/leaflet.css">
+  <link rel="stylesheet" href="map.css">
+</head>
+<body>
+  <div class="map-app">
+    <!-- Top Control Bar -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <span class="brand-logo">🏠</span>
+        <div>
+          <h1 class="brand-title">JP Rent Map</h1>
+          <span class="brand-sub" id="lbl-subtitle"></span>
+        </div>
+      </div>
+
+      <div class="control-group dest-control">
+        <label class="ctrl-label" for="dest-select" id="lbl-dest"></label>
+        <div class="dest-row">
+          <select id="dest-select" class="ctrl-select"></select>
+          <button type="button" id="btn-pick-dest" class="icon-toggle-btn" title="Pick on map">📍</button>
+        </div>
+      </div>
+
+      <div class="control-group radius-control">
+        <div class="radius-head">
+          <label class="ctrl-label" for="radius-slider" id="lbl-radius"></label>
+          <strong id="val-radius" class="radius-val">2.5 km</strong>
+        </div>
+        <div class="radius-row">
+          <input type="range" id="radius-slider" min="300" max="10000" step="100" value="2500">
+          <label class="mini-check">
+            <input type="checkbox" id="chk-only-in-radius">
+            <span id="lbl-only-in-radius"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="control-group mode-control">
+        <div class="mode-pills" id="mode-pills">
+          <button type="button" class="mode-pill" data-mode="transit">🚃 <span data-i18n="modeTransit"></span></button>
+          <button type="button" class="mode-pill" data-mode="driving">🚗 <span data-i18n="modeDrive"></span></button>
+          <button type="button" class="mode-pill" data-mode="cycling">🚲 <span data-i18n="modeBike"></span></button>
+          <button type="button" class="mode-pill" data-mode="walking">🚶 <span data-i18n="modeWalk"></span></button>
+        </div>
+      </div>
+
+      <div class="control-group right-controls">
+        <div class="basemap-toggle">
+          <button type="button" id="btn-base-osm" class="seg-btn active"></button>
+          <button type="button" id="btn-base-gsi" class="seg-btn"></button>
+        </div>
+        <button type="button" id="btn-lang" class="lang-btn">EN</button>
+      </div>
+    </header>
+
+    <!-- Main Split Workspace -->
+    <div class="workspace">
+      <!-- Left: Interactive Leaflet Map -->
+      <div class="map-pane">
+        <div id="map" class="leaflet-host"></div>
+
+        <div id="pick-banner" class="pick-banner hidden"></div>
+
+        <!-- Floating Nearby Living Amenities Toolbar -->
+        <div class="amenity-bar" aria-label="Nearby living amenities">
+          <span class="amenity-bar-title" id="lbl-amenities"></span>
+          <div class="amenity-chips" id="amenity-chips">
+            <button type="button" class="amenity-chip active" data-cat="mall">🛍️ <span data-i18n="amenityMall"></span></button>
+            <button type="button" class="amenity-chip active" data-cat="supermarket">🛒 <span data-i18n="amenitySupermarket"></span></button>
+            <button type="button" class="amenity-chip active" data-cat="convenience">🏪 <span data-i18n="amenityConvenience"></span></button>
+            <button type="button" class="amenity-chip active" data-cat="station">🚃 <span data-i18n="amenityStation"></span></button>
+            <button type="button" class="amenity-chip" data-cat="medical">💊 <span data-i18n="amenityMedical"></span></button>
+          </div>
+          <div class="amenity-radius-group">
+            <button type="button" class="ar-btn" data-ar="500">500m</button>
+            <button type="button" class="ar-btn active" data-ar="1000">1km</button>
+          </div>
+          <span id="amenity-status" class="amenity-status hidden"></span>
+        </div>
+      </div>
+
+      <!-- Right: Comparison List & Selected Property Detail -->
+      <aside class="sidebar">
+        <div class="sidebar-top">
+          <select id="sort-select" class="ctrl-select">
+            <option value="fastest" data-i18n="sortFastest"></option>
+            <option value="monthly" data-i18n="sortMonthly"></option>
+            <option value="initial" data-i18n="sortInitial"></option>
+            <option value="distance" data-i18n="sortDistance"></option>
+          </select>
+          <button type="button" id="btn-ai-compare" class="ai-compare-btn"></button>
+        </div>
+
+        <!-- Selected Property Detail View -->
+        <div id="detail-panel" class="detail-panel hidden"></div>
+
+        <!-- Saved Listings List -->
+        <div id="list-container" class="list-container"></div>
+
+        <!-- Bottom Data Tools -->
+        <footer class="sidebar-footer">
+          <button type="button" id="btn-load-demo" class="foot-btn"></button>
+          <button type="button" id="btn-export" class="foot-btn"></button>
+          <button type="button" id="btn-import" class="foot-btn"></button>
+          <button type="button" id="btn-clear-all" class="foot-btn danger"></button>
+          <input type="file" id="file-import" accept="application/json" class="hidden">
+        </footer>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Gemini AI Multi-Property Comparison Modal -->
+  <div id="ai-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="ai-modal-title"></h2>
+        <button type="button" id="btn-close-modal" class="modal-close">✕</button>
+      </div>
+      <div id="ai-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="../vendor/leaflet.js"></script>
+  <script src="../shared/i18n.js"></script>
+  <script src="../shared/utils.js"></script>
+  <script src="map.js"></script>
+</body>
+</html>
