@@ -51,9 +51,11 @@
       </div>
 
       <div class="control-group right-controls">
-        <div class="basemap-toggle">
-          <button type="button" id="btn-base-osm" class="seg-btn active"></button>
-          <button type="button" id="btn-base-gsi" class="seg-btn"></button>
+        <div class="basemap-toggle" id="basemap-toggle">
+          <button type="button" class="seg-btn active" data-basemap="gsi-pale" data-i18n="mapBasePale"></button>
+          <button type="button" class="seg-btn" data-basemap="gsi-std" data-i18n="mapBaseStd"></button>
+          <button type="button" class="seg-btn" data-basemap="gsi-photo" data-i18n="mapBasePhoto"></button>
+          <button type="button" class="seg-btn" data-basemap="esri" data-i18n="mapBaseEn"></button>
         </div>
         <button type="button" id="btn-lang" class="lang-btn">EN</button>
       </div>

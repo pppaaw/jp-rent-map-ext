@@ -34,7 +34,7 @@
     geminiModel: "gemini-helium",
     googleMapsApiKey: "",
     radiusMeters: 2500,
-    baseMap: "osm",
+    baseMap: "gsi-pale",
   };
 
   const DEMO_PROPERTIES = [

@@ -39,8 +39,7 @@
     chkOnlyInRadius: document.getElementById("chk-only-in-radius"),
     lblOnlyInRadius: document.getElementById("lbl-only-in-radius"),
     modePills: document.getElementById("mode-pills"),
-    btnBaseOsm: document.getElementById("btn-base-osm"),
-    btnBaseGsi: document.getElementById("btn-base-gsi"),
+    basemapToggle: document.getElementById("basemap-toggle"),
     btnLang: document.getElementById("btn-lang"),
     pickBanner: document.getElementById("pick-banner"),
     lblAmenities: document.getElementById("lbl-amenities"),
@@ -63,8 +62,8 @@
 
   // Leaflet layers
   let map;
-  let osmLayer;
-  let gsiLayer;
+  let baseLayers = {};
+  let activeBaseLayer = null;
   let destMarker;
   let radiusCircle;
   let routePolyline;
@@ -218,17 +217,33 @@
     const dest = getActiveDest();
     map = L.map("map", { zoomControl: true }).setView([dest.lat, dest.lon], 13);
 
-    osmLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: "&copy; OpenStreetMap contributors",
-    });
+    baseLayers = {
+      "gsi-pale": L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png", {
+        maxZoom: 18,
+        attribution: "&copy; 国土地理院 (GSI Japan Pale)",
+      }),
+      "gsi-std": L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png", {
+        maxZoom: 18,
+        attribution: "&copy; 国土地理院 (GSI Japan Std)",
+      }),
+      "gsi-photo": L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg", {
+        maxZoom: 18,
+        attribution: "&copy; 国土地理院 (GSI Aerial)",
+      }),
+      esri: L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 19,
+          attribution: "&copy; Esri World Street Map",
+        }
+      ),
+    };
 
-    gsiLayer = L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png", {
-      maxZoom: 18,
-      attribution: "&copy; 国土地理院 (GSI Japan)",
-    });
-
-    (state.settings.baseMap === "gsi" ? gsiLayer : osmLayer).addTo(map);
+    if (!baseLayers[state.settings.baseMap]) {
+      state.settings.baseMap = "gsi-pale";
+    }
+    activeBaseLayer = baseLayers[state.settings.baseMap];
+    activeBaseLayer.addTo(map);
     propLayerGroup = L.layerGroup().addTo(map);
     amenityLayerGroup = L.layerGroup().addTo(map);
 
@@ -258,17 +273,17 @@
   }
 
   function setBaseMap(kind) {
-    state.settings.baseMap = kind;
+    const nextKey = baseLayers[kind] ? kind : "gsi-pale";
+    state.settings.baseMap = nextKey;
     U.storageSet({ settings: state.settings });
-    if (kind === "gsi") {
-      if (map.hasLayer(osmLayer)) map.removeLayer(osmLayer);
-      if (!map.hasLayer(gsiLayer)) gsiLayer.addTo(map);
-    } else {
-      if (map.hasLayer(gsiLayer)) map.removeLayer(gsiLayer);
-      if (!map.hasLayer(osmLayer)) osmLayer.addTo(map);
+    if (activeBaseLayer && map.hasLayer(activeBaseLayer)) {
+      map.removeLayer(activeBaseLayer);
     }
-    dom.btnBaseOsm.classList.toggle("active", kind !== "gsi");
-    dom.btnBaseGsi.classList.toggle("active", kind === "gsi");
+    activeBaseLayer = baseLayers[nextKey];
+    activeBaseLayer.addTo(map);
+    dom.basemapToggle.querySelectorAll("[data-basemap]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.basemap === nextKey);
+    });
   }
 
   function updateDestinationLayer() {
@@ -778,10 +793,9 @@
     dom.lblOnlyInRadius.textContent = t(lang, "mapOnlyInRadius");
     dom.chkOnlyInRadius.checked = state.onlyInRadius;
 
-    dom.btnBaseOsm.textContent = t(lang, "mapBaseOsm");
-    dom.btnBaseGsi.textContent = t(lang, "mapBaseGsi");
-    dom.btnBaseOsm.classList.toggle("active", state.settings.baseMap !== "gsi");
-    dom.btnBaseGsi.classList.toggle("active", state.settings.baseMap === "gsi");
+    dom.basemapToggle.querySelectorAll("[data-basemap]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.basemap === state.settings.baseMap);
+    });
     dom.btnLang.textContent = lang === "ja" ? "EN" : "日本語";
 
     dom.lblAmenities.textContent = t(lang, "mapAmenitiesTitle");
@@ -954,8 +968,9 @@
       });
     });
 
-    dom.btnBaseOsm.addEventListener("click", () => setBaseMap("osm"));
-    dom.btnBaseGsi.addEventListener("click", () => setBaseMap("gsi"));
+    dom.basemapToggle.querySelectorAll("[data-basemap]").forEach((btn) => {
+      btn.addEventListener("click", () => setBaseMap(btn.dataset.basemap));
+    });
 
     dom.amenityChips.querySelectorAll(".amenity-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
