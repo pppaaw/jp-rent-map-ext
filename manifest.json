@@ -28,6 +28,7 @@
     "https://suumo.jp/*",
     "https://www.homes.co.jp/*",
     "https://nominatim.openstreetmap.org/*",
+    "https://routing.openstreetmap.de/*",
     "https://router.project-osrm.org/*",
     "https://overpass-api.de/*",
     "https://overpass.kumi.systems/*",

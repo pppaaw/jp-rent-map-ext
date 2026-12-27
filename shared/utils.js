@@ -17,6 +17,13 @@
       lon: 141.3418,
     },
     {
+      id: "dest-sapporo-odori",
+      name: "Sapporo / Odori Center (大通・さっぽろ)",
+      address: "北海道札幌市中央区大通西3丁目",
+      lat: 43.0606,
+      lon: 141.3536,
+    },
+    {
       id: "dest-shinjuku",
       name: "Shinjuku Station",
       address: "東京都新宿区新宿3-38-1",

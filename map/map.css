@@ -380,6 +380,22 @@ html, body {
 .jrm-amenity-dot.cat-station { background: #2563eb; }
 .jrm-amenity-dot.cat-medical { background: #dc2626; }
 
+.jrm-route-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 2px solid #2563eb;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.25);
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  transform: translate(-50%, -125%);
+}
+
 /* Right Sidebar */
 .sidebar {
   display: flex;

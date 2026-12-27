@@ -26,6 +26,7 @@
     amenitiesCenterKey: "",
     amenitiesLoading: false,
     routesByPropId: new Map(),
+    routeGen: 0,
   };
 
   const dom = {
@@ -66,7 +67,7 @@
   let activeBaseLayer = null;
   let destMarker;
   let radiusCircle;
-  let routePolyline;
+  let routeLayerGroup;
   let propLayerGroup;
   let amenityLayerGroup;
 
@@ -77,7 +78,7 @@
     );
   }
 
-  // Fallback direct network helpers when previewing map.html outside extension runtime
+  // Route & Amenity helpers: use background worker inside Chrome extension, shared JRM_ROUTING directly on web preview
   async function requestRoute(origin, dest, mode) {
     try {
       const res = await U.sendBgMessage({
@@ -89,69 +90,12 @@
       });
       return res.data;
     } catch {
-      // Direct fallback for local browser testing
-      const straight = U.haversineMeters(origin.lat, origin.lon, dest.lat, dest.lon);
-      if (mode === "transit") {
-        const estDist = Math.round(straight * 1.2);
-        return {
-          mode,
-          durationMinutes: Math.max(4, Math.round(estDist / 380) + 5),
-          distanceMeters: estDist,
-          polyline: [
-            [origin.lat, origin.lon],
-            [dest.lat, dest.lon],
-          ],
-          isEstimated: true,
-          provider: "Station Estimate",
-          transitLines: [],
-          transfers: 0,
-        };
-      }
-      const profile = mode === "driving" ? "driving" : mode === "cycling" ? "cycling" : "foot";
-      try {
-        const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lon},${origin.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson`;
-        const r = await fetch(url);
-        if (r.ok) {
-          const data = await r.json();
-          const rt = data.routes?.[0];
-          if (rt) {
-            const distM = Math.round(rt.distance);
-            const durMin =
-              mode === "walking"
-                ? Math.max(1, Math.round(distM / 80))
-                : mode === "cycling"
-                ? Math.max(1, Math.round(distM / 220))
-                : Math.max(1, Math.round(rt.duration / 60));
-            return {
-              mode,
-              durationMinutes: durMin,
-              distanceMeters: distM,
-              polyline: (rt.geometry?.coordinates || []).map(([lng, lt]) => [lt, lng]),
-              isEstimated: false,
-              provider: "OSRM",
-              transitLines: [],
-              transfers: 0,
-            };
-          }
-        }
-      } catch {
-        // fall through
-      }
-      const roadDist = Math.round(straight * 1.25);
-      const speed = mode === "driving" ? 450 : mode === "cycling" ? 210 : 80;
-      return {
+      return globalThis.JRM_ROUTING.computeRoute({
+        origin,
+        dest,
         mode,
-        durationMinutes: Math.max(1, Math.round(roadDist / speed)),
-        distanceMeters: roadDist,
-        polyline: [
-          [origin.lat, origin.lon],
-          [dest.lat, dest.lon],
-        ],
-        isEstimated: true,
-        provider: "Estimated",
-        transitLines: [],
-        transfers: 0,
-      };
+        googleMapsApiKey: state.settings.googleMapsApiKey || "",
+      });
     }
   }
 
@@ -160,56 +104,7 @@
       const res = await U.sendBgMessage({ type: "AMENITIES", lat, lon, radiusMeters });
       return res.data || [];
     } catch {
-      // Direct Overpass fallback for local browser testing
-      const ql = `[out:json][timeout:12];(node["shop"~"^(mall|department_store|supermarket|convenience|chemist)$"](around:${radiusMeters},${lat},${lon});way["shop"~"^(mall|department_store|supermarket|convenience)$"](around:${radiusMeters},${lat},${lon});node["railway"="station"](around:${radiusMeters},${lat},${lon});node["amenity"~"^(pharmacy|hospital|clinic|marketplace)$"](around:${radiusMeters},${lat},${lon}););out center 150;`;
-      const endpoints = [
-        "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
-      ];
-      for (const ep of endpoints) {
-        try {
-          const r = await fetch(ep, {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-            body: `data=${encodeURIComponent(ql)}`,
-          });
-          if (!r.ok) continue;
-          const data = await r.json();
-          const out = [];
-          const seen = new Set();
-          for (const el of data.elements || []) {
-            const elLat = el.lat ?? el.center?.lat;
-            const elLon = el.lon ?? el.center?.lon;
-            if (elLat == null || elLon == null) continue;
-            const tags = el.tags || {};
-            let category = null;
-            if (tags.shop === "mall" || tags.shop === "department_store" || tags.amenity === "marketplace") category = "mall";
-            else if (tags.shop === "supermarket") category = "supermarket";
-            else if (tags.shop === "convenience") category = "convenience";
-            else if (tags.railway === "station") category = "station";
-            else if (tags.amenity === "pharmacy" || tags.shop === "chemist" || tags.amenity === "hospital" || tags.amenity === "clinic") category = "medical";
-            if (!category) continue;
-            const name = tags.name || tags["name:ja"] || tags["name:en"] || tags.brand || category;
-            const nameEn = tags["name:en"] || tags["brand:en"] || name;
-            const key = `${category}|${name.toLowerCase()}|${Math.round(elLat * 1000)}|${Math.round(elLon * 1000)}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            out.push({
-              id: `${el.type}-${el.id}`,
-              category,
-              name,
-              nameEn,
-              lat: elLat,
-              lon: elLon,
-              distMeters: U.haversineMeters(lat, lon, elLat, elLon),
-            });
-          }
-          return out.sort((a, b) => a.distMeters - b.distMeters);
-        } catch {
-          // try next mirror
-        }
-      }
-      return [];
+      return globalThis.JRM_ROUTING.fetchNearbyAmenities({ lat, lon, radiusMeters });
     }
   }
 
@@ -244,6 +139,7 @@
     }
     activeBaseLayer = baseLayers[state.settings.baseMap];
     activeBaseLayer.addTo(map);
+    routeLayerGroup = L.layerGroup().addTo(map);
     propLayerGroup = L.layerGroup().addTo(map);
     amenityLayerGroup = L.layerGroup().addTo(map);
 
@@ -379,20 +275,59 @@
       marker.addTo(propLayerGroup);
     });
 
-    // Draw commute polyline for selected property
-    if (routePolyline) {
-      map.removeLayer(routePolyline);
-      routePolyline = null;
-    }
+    // Draw multi-segment commute route & boarding/alighting station pins for selected property
+    routeLayerGroup.clearLayers();
     const sel = enriched.find((p) => p.id === state.selectedId);
-    if (sel?.route?.polyline?.length >= 2) {
-      const isEstTransit = sel.route.mode === "transit" && sel.route.isEstimated;
-      routePolyline = L.polyline(sel.route.polyline, {
-        color: isEstTransit ? "#7c3aed" : "#0f766e",
-        weight: 5,
-        opacity: 0.85,
-        dashArray: isEstTransit ? "8 8" : null,
-      }).addTo(map);
+    if (sel?.route) {
+      const segments =
+        Array.isArray(sel.route.segments) && sel.route.segments.length > 0
+          ? sel.route.segments
+          : sel.route.polyline?.length >= 2
+          ? [{ type: sel.route.mode, color: "#0f766e", dashed: sel.route.isEstimated, polyline: sel.route.polyline }]
+          : [];
+
+      segments.forEach((seg) => {
+        if (!Array.isArray(seg.polyline) || seg.polyline.length < 2) return;
+        // White halo casing so route stands out cleanly on Pale, Std, and Aerial maps
+        L.polyline(seg.polyline, {
+          color: "#ffffff",
+          weight: seg.type === "transit" ? 9 : 7,
+          opacity: 0.85,
+          lineCap: "round",
+          lineJoin: "round",
+        }).addTo(routeLayerGroup);
+
+        L.polyline(seg.polyline, {
+          color: seg.color || "#0f766e",
+          weight: seg.type === "transit" ? 5.5 : 4.5,
+          opacity: 0.95,
+          dashArray: seg.dashed ? "5 9" : null,
+          lineCap: "round",
+          lineJoin: "round",
+        }).addTo(routeLayerGroup);
+      });
+
+      (sel.route.stops || []).forEach((st) => {
+        const label = lang === "en" && st.nameEn ? st.nameEn : st.name;
+        const borderColor = st.color || "#2563eb";
+        L.circleMarker([st.lat, st.lon], {
+          radius: 6,
+          color: borderColor,
+          weight: 3,
+          fillColor: "#ffffff",
+          fillOpacity: 1,
+        }).addTo(routeLayerGroup);
+
+        L.marker([st.lat, st.lon], {
+          icon: L.divIcon({
+            className: "",
+            html: `<div class="jrm-route-stop" style="border-color:${U.escapeHtml(borderColor)}">🚉 ${U.escapeHtml(label)}</div>`,
+            iconSize: null,
+          }),
+          zIndexOffset: 750,
+          interactive: false,
+        }).addTo(routeLayerGroup);
+      });
     }
   }
 
@@ -460,17 +395,45 @@
   async function computeAllRoutes() {
     const dest = getActiveDest();
     if (!dest) return;
+    const gen = ++state.routeGen;
     const mode = state.settings.travelMode;
-    const valid = state.properties.filter((p) => p.lat != null && p.lon != null);
-    await Promise.all(
-      valid.map(async (p) => {
-        const r = await requestRoute({ lat: p.lat, lon: p.lon }, { lat: dest.lat, lon: dest.lon }, mode);
-        state.routesByPropId.set(p.id, r);
-      })
-    );
-    const enriched = getEnrichedProperties();
-    renderMapMarkers(enriched);
-    renderSidebar(enriched);
+    // Prioritize selected property first, and skip firing network calls for out-of-region listings (> 60km)
+    const valid = state.properties
+      .filter((p) => p.lat != null && p.lon != null)
+      .sort((a, b) => {
+        if (a.id === state.selectedId) return -1;
+        if (b.id === state.selectedId) return 1;
+        return (
+          U.haversineMeters(a.lat, a.lon, dest.lat, dest.lon) -
+          U.haversineMeters(b.lat, b.lon, dest.lat, dest.lon)
+        );
+      });
+
+    for (const p of valid) {
+      if (gen !== state.routeGen) return;
+      const straightM = U.haversineMeters(p.lat, p.lon, dest.lat, dest.lon);
+      if (straightM > 60000) {
+        state.routesByPropId.set(p.id, {
+          mode,
+          durationMinutes: Math.round(straightM / 1500),
+          distanceMeters: straightM,
+          polyline: [],
+          segments: [],
+          stops: [],
+          isEstimated: true,
+          provider: "Long Distance",
+          transitLines: [],
+          transfers: 0,
+        });
+        continue;
+      }
+      const r = await requestRoute({ lat: p.lat, lon: p.lon }, { lat: dest.lat, lon: dest.lon }, mode);
+      if (gen !== state.routeGen) return;
+      state.routesByPropId.set(p.id, r);
+      const enriched = getEnrichedProperties();
+      renderMapMarkers(enriched);
+      renderSidebar(enriched);
+    }
   }
 
   async function selectProperty(propId) {
@@ -484,11 +447,13 @@
       if (!sel.route) {
         const dest = getActiveDest();
         if (dest) {
+          const gen = state.routeGen;
           const r = await requestRoute(
             { lat: sel.lat, lon: sel.lon },
             { lat: dest.lat, lon: dest.lon },
             state.settings.travelMode
           );
+          if (gen !== state.routeGen) return;
           state.routesByPropId.set(sel.id, r);
           const refreshed = getEnrichedProperties();
           renderMapMarkers(refreshed);

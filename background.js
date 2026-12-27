@@ -1,13 +1,10 @@
 "use strict";
 
+importScripts("shared/jp_rail_data.js");
+importScripts("shared/routing.js");
+
 const GEOCODE_CACHE = new Map();
 const AMENITY_CACHE = new Map();
-const ROUTE_CACHE = new Map();
-
-const OVERPASS_ENDPOINTS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-];
 
 const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-helium",
@@ -15,49 +12,6 @@ const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-4-neon",
 ]);
 
-function haversineMeters(lat1, lon1, lat2, lon2) {
-  const rad = Math.PI / 180;
-  const dLat = (lat2 - lat1) * rad;
-  const dLon = (lon2 - lon1) * rad;
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
-  return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
-}
-
-// Decode Google encoded polyline string -> [[lat, lon], ...]
-function decodePolyline(encoded) {
-  if (!encoded) return [];
-  const points = [];
-  let index = 0;
-  let lat = 0;
-  let lng = 0;
-  while (index < encoded.length) {
-    let b;
-    let shift = 0;
-    let result = 0;
-    do {
-      b = encoded.charCodeAt(index++) - 63;
-      result |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20);
-    lat += result & 1 ? ~(result >> 1) : result >> 1;
-
-    shift = 0;
-    result = 0;
-    do {
-      b = encoded.charCodeAt(index++) - 63;
-      result |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20);
-    lng += result & 1 ? ~(result >> 1) : result >> 1;
-
-    points.push([lat / 1e5, lng / 1e5]);
-  }
-  return points;
-}
-
-// Simplify Japanese address progressively when exact building/banchi doesn't match Nominatim
 function buildAddressCandidates(rawAddress) {
   const clean = String(rawAddress || "")
     .replace(/〒\s*\d{3}-?\d{4}/g, "")
@@ -67,12 +21,9 @@ function buildAddressCandidates(rawAddress) {
   if (!clean) return [];
 
   const candidates = [clean];
-
-  // Strip trailing room/building after whitespace
   const firstToken = clean.split(" ")[0];
   if (firstToken && firstToken !== clean) candidates.push(firstToken);
 
-  // Strip numeric banchi suffix like "1-2-3" or "12番地3号" after 丁目 or ward/town
   const strippedBanchi = firstToken
     .replace(/[0-9０-９]+[-ー－][0-9０-９]+([-ー－][0-9０-９]+)?.*$/, "")
     .replace(/[0-9０-９]+番地?.*$/, "")
@@ -81,7 +32,6 @@ function buildAddressCandidates(rawAddress) {
     candidates.push(strippedBanchi);
   }
 
-  // Keep up to 丁目
   const chomeMatch = firstToken.match(/^(.+?[0-9０-９一二三四五六七八九十]+丁目)/);
   if (chomeMatch && !candidates.includes(chomeMatch[1])) {
     candidates.push(chomeMatch[1]);
@@ -118,343 +68,15 @@ async function geocodeAddress(query, limit = 1) {
   return limit > 1 ? [] : null;
 }
 
-async function queryOverpass(ql) {
-  let lastErr = null;
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 14000);
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: `data=${encodeURIComponent(ql)}`,
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) {
-        lastErr = new Error(`Overpass HTTP ${res.status}`);
-        continue;
-      }
-      return await res.json();
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw lastErr || new Error("Overpass API unavailable");
-}
-
-async function findNearestStation(lat, lon) {
-  const ql = `
-    [out:json][timeout:10];
-    (
-      node["railway"="station"](around:2000,${lat},${lon});
-      way["railway"="station"](around:2000,${lat},${lon});
-      node["public_transport"="station"]["railway"](around:2000,${lat},${lon});
-    );
-    out center 15;
-  `;
-  try {
-    const data = await queryOverpass(ql);
-    let best = null;
-    for (const el of data.elements || []) {
-      const elLat = el.lat ?? el.center?.lat;
-      const elLon = el.lon ?? el.center?.lon;
-      if (elLat == null || elLon == null) continue;
-      const name = el.tags?.name || el.tags?.["name:en"] || "";
-      if (!name) continue;
-      const dist = haversineMeters(lat, lon, elLat, elLon);
-      if (!best || dist < best.distMeters) {
-        best = {
-          name,
-          nameEn: el.tags?.["name:en"] || name,
-          lat: elLat,
-          lon: elLon,
-          distMeters: dist,
-        };
-      }
-    }
-    return best;
-  } catch {
-    return null;
-  }
-}
-
-async function fetchOsrmRoute(origin, dest, mode) {
-  const profileMap = {
-    driving: "driving",
-    cycling: "cycling",
-    walking: "foot",
-  };
-  const profile = profileMap[mode] || "driving";
-  const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lon},${origin.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`OSRM HTTP ${res.status}`);
-    const data = await res.json();
-    const route = data.routes?.[0];
-    if (!route) throw new Error("No route found");
-    const polyline = (route.geometry?.coordinates || []).map(([lng, lt]) => [lt, lng]);
-    // OSRM public demo uses driving profile speeds occasionally for cycling/foot; calibrate realistic urban speeds if needed
-    const distM = Math.round(route.distance);
-    let durMin = Math.max(1, Math.round(route.duration / 60));
-    if (mode === "walking") {
-      // Standard Japan walking speed ~80 m/min (4.8 km/h)
-      durMin = Math.max(1, Math.round(distM / 80));
-    } else if (mode === "cycling") {
-      // Urban cycling speed ~220 m/min (~13.2 km/h)
-      durMin = Math.max(1, Math.round(distM / 220));
-    }
-    return {
-      mode,
-      durationMinutes: durMin,
-      distanceMeters: distM,
-      polyline,
-      isEstimated: false,
-      provider: "OSRM",
-      transitLines: [],
-      transfers: 0,
-    };
-  } catch {
-    clearTimeout(timer);
-    // Clean Haversine road-factor fallback
-    const straight = haversineMeters(origin.lat, origin.lon, dest.lat, dest.lon);
-    const roadDist = Math.round(straight * 1.25);
-    const speedMPerMin = mode === "driving" ? 450 : mode === "cycling" ? 210 : 80;
-    return {
-      mode,
-      durationMinutes: Math.max(1, Math.round(roadDist / speedMPerMin)),
-      distanceMeters: roadDist,
-      polyline: [
-        [origin.lat, origin.lon],
-        [dest.lat, dest.lon],
-      ],
-      isEstimated: true,
-      provider: "Estimated",
-      transitLines: [],
-      transfers: 0,
-    };
-  }
-}
-
-async function fetchGoogleRoute(origin, dest, mode, apiKey) {
-  const modeMap = {
-    transit: "TRANSIT",
-    driving: "DRIVE",
-    cycling: "BICYCLE",
-    walking: "WALK",
-  };
-  const travelMode = modeMap[mode] || "TRANSIT";
-  const body = {
-    origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lon } } },
-    destination: { location: { latLng: { latitude: dest.lat, longitude: dest.lon } } },
-    travelMode,
-    computeAlternativeRoutes: false,
-  };
-  if (travelMode === "DRIVE") {
-    body.routingPreference = "TRAFFIC_AWARE";
-  }
-
-  const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Goog-Api-Key": apiKey,
-      "X-Goog-FieldMask":
-        "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.transitDetails",
-    },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Google Routes API error (${res.status}): ${errText.slice(0, 140)}`);
-  }
-
-  const data = await res.json();
-  const route = data.routes?.[0];
-  if (!route) throw new Error("No Google route returned");
-
-  const sec = parseInt(String(route.duration || "0").replace(/s$/, ""), 10) || 0;
-  const transitLines = [];
-  for (const leg of route.legs || []) {
-    for (const step of leg.steps || []) {
-      const line = step.transitDetails?.transitLine;
-      if (line) {
-        const label = line.nameShort || line.name || "";
-        if (label) transitLines.push(label);
-      }
-    }
-  }
-
-  return {
-    mode,
-    durationMinutes: Math.max(1, Math.round(sec / 60)),
-    distanceMeters: route.distanceMeters || haversineMeters(origin.lat, origin.lon, dest.lat, dest.lon),
-    polyline: decodePolyline(route.polyline?.encodedPolyline),
-    isEstimated: false,
-    provider: "Google Routes",
-    transitLines,
-    transfers: Math.max(0, transitLines.length - 1),
-  };
-}
-
-async function computeRoute({ origin, dest, mode, googleMapsApiKey }) {
-  const cacheKey = `${origin.lat.toFixed(4)},${origin.lon.toFixed(4)}->${dest.lat.toFixed(4)},${dest.lon.toFixed(4)}|${mode}|${googleMapsApiKey ? "g" : "f"}`;
-  if (ROUTE_CACHE.has(cacheKey)) return ROUTE_CACHE.get(cacheKey);
-
-  let result;
-  if (googleMapsApiKey) {
-    try {
-      result = await fetchGoogleRoute(origin, dest, mode, googleMapsApiKey);
-    } catch {
-      // Fall back smoothly to free routing if Google key fails or lacks Routes API enabled
-      result = null;
-    }
-  }
-
-  if (!result) {
-    if (mode === "transit") {
-      const straight = haversineMeters(origin.lat, origin.lon, dest.lat, dest.lon);
-      // If very close (< 900m), walking is usually faster than taking a train
-      if (straight < 900) {
-        const walkRes = await fetchOsrmRoute(origin, dest, "walking");
-        result = {
-          ...walkRes,
-          mode: "transit",
-          isEstimated: true,
-          provider: "Walk (Short Distance)",
-          originStation: null,
-          destStation: null,
-        };
-      } else {
-        const [stOrig, stDest] = await Promise.all([
-          findNearestStation(origin.lat, origin.lon),
-          findNearestStation(dest.lat, dest.lon),
-        ]);
-        if (stOrig && stDest && stOrig.name !== stDest.name) {
-          const walk1Min = Math.round((stOrig.distMeters * 1.2) / 80);
-          const walk2Min = Math.round((stDest.distMeters * 1.2) / 80);
-          const railDistM = Math.round(haversineMeters(stOrig.lat, stOrig.lon, stDest.lat, stDest.lon) * 1.15);
-          // Avg Japan urban subway/rail speed ~28 km/h (~467 m/min) + 5 min avg wait/transfer buffer
-          const railMin = Math.max(3, Math.round(railDistM / 467));
-          const waitBuffer = railDistM > 6000 ? 7 : 4;
-          result = {
-            mode: "transit",
-            durationMinutes: Math.max(4, walk1Min + railMin + walk2Min + waitBuffer),
-            distanceMeters: Math.round(stOrig.distMeters * 1.2 + railDistM + stDest.distMeters * 1.2),
-            polyline: [
-              [origin.lat, origin.lon],
-              [stOrig.lat, stOrig.lon],
-              [stDest.lat, stDest.lon],
-              [dest.lat, dest.lon],
-            ],
-            isEstimated: true,
-            provider: "Station Estimate",
-            originStation: stOrig,
-            destStation: stDest,
-            transitLines: [`${stOrig.name} → ${stDest.name}`],
-            transfers: 0,
-          };
-        } else {
-          const estDist = Math.round(straight * 1.2);
-          result = {
-            mode: "transit",
-            durationMinutes: Math.max(5, Math.round(estDist / 380) + 6),
-            distanceMeters: estDist,
-            polyline: [
-              [origin.lat, origin.lon],
-              [dest.lat, dest.lon],
-            ],
-            isEstimated: true,
-            provider: "Estimate",
-            originStation: stOrig,
-            destStation: stDest,
-            transitLines: [],
-            transfers: 0,
-          };
-        }
-      }
-    } else {
-      result = await fetchOsrmRoute(origin, dest, mode);
-    }
-  }
-
-  ROUTE_CACHE.set(cacheKey, result);
-  return result;
-}
-
-async function fetchNearbyAmenities({ lat, lon, radiusMeters = 800 }) {
+async function getCachedAmenities({ lat, lon, radiusMeters = 800 }) {
   const r = Math.min(2000, Math.max(300, Number(radiusMeters) || 800));
   const key = `${lat.toFixed(3)},${lon.toFixed(3)}|${r}`;
   if (AMENITY_CACHE.has(key)) return AMENITY_CACHE.get(key);
-
-  const ql = `
-    [out:json][timeout:14];
-    (
-      node["shop"~"^(mall|department_store|supermarket|convenience|chemist)$"](around:${r},${lat},${lon});
-      way["shop"~"^(mall|department_store|supermarket|convenience)$"](around:${r},${lat},${lon});
-      node["railway"="station"](around:${r},${lat},${lon});
-      way["railway"="station"](around:${r},${lat},${lon});
-      node["amenity"~"^(pharmacy|hospital|clinic|marketplace)$"](around:${r},${lat},${lon});
-      way["amenity"~"^(hospital|clinic|marketplace)$"](around:${r},${lat},${lon});
-    );
-    out center 180;
-  `;
-
-  const data = await queryOverpass(ql);
-  const items = [];
-  const seen = new Set();
-
-  for (const el of data.elements || []) {
-    const elLat = el.lat ?? el.center?.lat;
-    const elLon = el.lon ?? el.center?.lon;
-    if (elLat == null || elLon == null) continue;
-    const tags = el.tags || {};
-
-    let category = null;
-    if (tags.shop === "mall" || tags.shop === "department_store" || tags.amenity === "marketplace") {
-      category = "mall";
-    } else if (tags.shop === "supermarket") {
-      category = "supermarket";
-    } else if (tags.shop === "convenience") {
-      category = "convenience";
-    } else if (tags.railway === "station") {
-      category = "station";
-    } else if (tags.amenity === "pharmacy" || tags.shop === "chemist" || tags.amenity === "hospital" || tags.amenity === "clinic") {
-      category = "medical";
-    }
-    if (!category) continue;
-
-    const name = tags.name || tags["name:ja"] || tags["name:en"] || tags.brand || "";
-    const nameEn = tags["name:en"] || tags["brand:en"] || name || category;
-    const distMeters = haversineMeters(lat, lon, elLat, elLon);
-
-    // Deduplicate same-name POIs within ~80m
-    const dedupeKey = `${category}|${(name || "").toLowerCase()}|${Math.round(elLat * 1000)}|${Math.round(elLon * 1000)}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-
-    items.push({
-      id: `${el.type}-${el.id}`,
-      category,
-      name: name || nameEn,
-      nameEn,
-      brand: tags.brand || "",
-      lat: elLat,
-      lon: elLon,
-      distMeters,
-    });
-  }
-
-  items.sort((a, b) => a.distMeters - b.distMeters);
+  const items = await globalThis.JRM_ROUTING.fetchNearbyAmenities({ lat, lon, radiusMeters: r });
   AMENITY_CACHE.set(key, items);
   return items;
 }
 
-// Extract text from Gemini Interactions API v1 response (`steps` schema)
 function extractInteractionText(data) {
   if (typeof data?.output_text === "string" && data.output_text.trim()) {
     return data.output_text.trim();
@@ -657,12 +279,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           break;
         }
         case "ROUTE": {
-          const data = await computeRoute(message);
+          const data = await globalThis.JRM_ROUTING.computeRoute(message);
           sendResponse({ ok: true, data });
           break;
         }
         case "AMENITIES": {
-          const data = await fetchNearbyAmenities(message);
+          const data = await getCachedAmenities(message);
           sendResponse({ ok: true, data });
           break;
         }
@@ -683,5 +305,5 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse({ ok: false, error: err?.message || String(err) });
     }
   })();
-  return true; // keep message channel open for async response
+  return true;
 });
